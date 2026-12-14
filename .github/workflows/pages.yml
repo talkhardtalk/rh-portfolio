@@ -87,6 +87,11 @@ jobs:
           path: dist/client
 
   deploy:
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -102,8 +107,23 @@ jobs:
         with:
           node-version: 24
       - name: Verify actual public snapshot and page
+        id: verify
         run: node scripts/verify-publication.mjs
         env:
           PORTFOLIO_URL: https://talkhardtalk.github.io/rh-portfolio/
           EXPECTED_AS_OF: ${{ needs.build.outputs.as_of }}
           EXPECTED_RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Record fresh public portfolio
+        if: steps.verify.outputs.freshness == 'fresh'
+        run: echo "The public portfolio is at most 30 minutes old."
+      - name: Report stale public portfolio
+        if: steps.verify.outputs.freshness == 'alert' || steps.verify.outputs.freshness == 'reported'
+        env:
+          FRESHNESS: ${{ steps.verify.outputs.freshness }}
+        run: |
+          if [ "$FRESHNESS" = alert ]; then
+            echo "::error title=Portfolio data is stale::The public snapshot is more than 30 minutes old."
+            exit 1
+          fi
+          echo "The public snapshot is still stale. This incident has already been reported."

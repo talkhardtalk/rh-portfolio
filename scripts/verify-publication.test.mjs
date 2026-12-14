@@ -21,7 +21,16 @@ test('verification checks both JSON and HTML and reports stale deployments', asy
   try {
     globalThis.fetch = async (url) => isSnapshot(url)
       ? Response.json({ asOf, publication: { runId: '123' } }) : new Response(`<html>${asOf}</html>`);
-    await verifyPublication(options);
+    assert.equal(await verifyPublication(options), asOf);
+    const previousAsOf = '2026-11-09T06:58:28.653Z';
+    globalThis.fetch = async (url) => isSnapshot(url)
+      ? Response.json({ asOf: previousAsOf, publication: { runId: '122' } })
+      : new Response(`<html>${previousAsOf}</html>`);
+    assert.equal(await verifyPublication(options), previousAsOf);
+    globalThis.fetch = async (url) => isSnapshot(url)
+      ? Response.json({ asOf: previousAsOf, publication: { runId: '122' } })
+      : new Response('unrelated HTML');
+    await assert.rejects(verifyPublication(options), /HTML page/);
     globalThis.fetch = async () => Response.json({ asOf: 'old' });
     await assert.rejects(verifyPublication(options), /Pages serves old/);
     globalThis.fetch = async (url) => isSnapshot(url)
