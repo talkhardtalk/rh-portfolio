@@ -1,20 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { portfolioFreshness, wasPortfolioOutageReported } from './portfolio-alert.mjs';
+import { portfolioHealth, wasPortfolioOutageReported } from './portfolio-alert.mjs';
 
 const now = Date.parse('2026-12-14T06:30:00Z');
 const oldSnapshot = '2026-12-14T05:30:00Z';
 const newerButStaleSnapshot = '2026-12-14T05:59:59Z';
+const healthySync = { purchases: { ok: true }, sales: { ok: true } };
 
 test('one alert covers all stale snapshots until a fresh one is observed', async () => {
-  const fresh = await portfolioFreshness('2026-12-14T06:00:00Z', () => assert.fail('Unexpected history request'), now);
-  assert.equal(fresh, 'fresh');
-  assert.equal(await portfolioFreshness(oldSnapshot, () => false, now), 'alert');
-  assert.equal(await portfolioFreshness(newerButStaleSnapshot, () => true, now), 'reported');
+  const fresh = await portfolioHealth({ asOf: '2026-12-14T06:00:00Z', sync: healthySync },
+    () => assert.fail('Unexpected history request'), now);
+  assert.equal(fresh.status, 'healthy');
+  assert.equal((await portfolioHealth({ asOf: oldSnapshot, sync: healthySync }, () => false, now)).status, 'alert');
+  assert.equal((await portfolioHealth({ asOf: newerButStaleSnapshot, sync: healthySync }, () => true, now)).status, 'reported');
 });
 
-const freshStep = 'Record fresh public portfolio';
-const alertStep = 'Report stale public portfolio';
+const freshStep = 'Record healthy public portfolio';
+const alertStep = 'Report portfolio incident';
 const options = {
   apiUrl: 'https://api.github.example',
   repository: 'owner/repo',
@@ -27,6 +29,43 @@ const options = {
 function completedStep(name, conclusion, completedAt) {
   return { jobs: [{ name: 'deploy', conclusion, steps: [{ name, conclusion, completed_at: completedAt }] }] };
 }
+
+test('six consecutive scan failures produce one alert, then recovery permits a new alert', async () => {
+  const asOf = new Date(now).toISOString();
+  const purchases = { ok: false, error: 'eth_getLogs: failed to call backend endpoint' };
+  const sales = { ok: false, error: '429 Too Many Requests' };
+  const failures = [
+    { purchases }, { sales }, { sales }, { sales }, { purchases }, { purchases },
+  ];
+  let previous = completedStep(freshStep, 'success', asOf);
+  const request = async (url) => new URL(url).pathname.endsWith('/jobs')
+    ? Response.json(previous)
+    : Response.json({ workflow_runs: [{ id: 104, updated_at: asOf }] });
+  const check = (sync) => portfolioHealth({ asOf, sync },
+    () => wasPortfolioOutageReported({ ...options, request }), now);
+
+  const results = [];
+  for (const failed of failures) {
+    const result = await check({ ...healthySync, ...failed });
+    results.push(result.status);
+    assert.match(result.reason, new RegExp(Object.keys(failed)[0]));
+    previous = completedStep(alertStep, result.status === 'alert' ? 'failure' : 'success', asOf);
+  }
+  assert.deepEqual(results, ['alert', 'reported', 'reported', 'reported', 'reported', 'reported']);
+  assert.equal((await check({ purchases: healthySync.purchases })).status, 'reported');
+  assert.equal((await check(healthySync)).status, 'healthy');
+  previous = completedStep(freshStep, 'success', asOf);
+  assert.equal((await check({ purchases, sales })).status, 'alert');
+});
+
+test('a scan error during an open Pages incident does not create another alert', async () => {
+  const request = async (url) => new URL(url).pathname.endsWith('/jobs')
+    ? Response.json(completedStep('Report stale public portfolio', 'failure', oldSnapshot))
+    : Response.json({ workflow_runs: [{ id: 104, updated_at: oldSnapshot }] });
+  const snapshot = { asOf: new Date(now).toISOString(), sync: { ...healthySync, sales: { ok: false } } };
+  const result = await portfolioHealth(snapshot, () => wasPortfolioOutageReported({ ...options, request }), now);
+  assert.equal(result.status, 'reported');
+});
 
 test('history ignores unrelated failures and resets the incident after recovery', async () => {
   const runs = [

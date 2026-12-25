@@ -114,16 +114,17 @@ jobs:
           EXPECTED_AS_OF: ${{ needs.build.outputs.as_of }}
           EXPECTED_RUN_ID: ${{ github.run_id }}
           GH_TOKEN: ${{ github.token }}
-      - name: Record fresh public portfolio
-        if: steps.verify.outputs.freshness == 'fresh'
-        run: echo "The public portfolio is at most 30 minutes old."
-      - name: Report stale public portfolio
-        if: steps.verify.outputs.freshness == 'alert' || steps.verify.outputs.freshness == 'reported'
+      - name: Record healthy public portfolio
+        if: steps.verify.outputs.health == 'healthy'
+        run: echo "The public snapshot is at most 30 minutes old and both scans succeeded."
+      - name: Report portfolio incident
+        if: steps.verify.outputs.health == 'alert' || steps.verify.outputs.health == 'reported'
         env:
-          FRESHNESS: ${{ steps.verify.outputs.freshness }}
+          HEALTH: ${{ steps.verify.outputs.health }}
+          REASON: ${{ steps.verify.outputs.reason }}
         run: |
-          if [ "$FRESHNESS" = alert ]; then
-            echo "::error title=Portfolio data is stale::The public snapshot is more than 30 minutes old."
+          if [ "$HEALTH" = alert ]; then
+            echo "::error title=Portfolio update incomplete::$REASON"
             exit 1
           fi
-          echo "The public snapshot is still stale. This incident has already been reported."
+          echo "::warning title=Portfolio incident already reported::$REASON"

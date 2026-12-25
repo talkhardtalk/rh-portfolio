@@ -1,6 +1,6 @@
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { portfolioFreshness, wasPortfolioOutageReported } from './portfolio-alert.mjs';
+import { portfolioHealth, wasPortfolioOutageReported } from './portfolio-alert.mjs';
 
 export function publicationMatches(snapshot, expectedAsOf, expectedRunId) {
   return Number.isFinite(Date.parse(expectedAsOf))
@@ -14,9 +14,9 @@ export async function verifyPublication({ url, expectedAsOf, expectedRunId, time
   }
   const deadline = Date.now() + timeoutMs;
   let lastError;
-  let delayedAsOf;
+  let delayedSnapshot;
   do {
-    delayedAsOf = undefined;
+    delayedSnapshot = undefined;
     try {
       const options = { cache: 'no-store', headers: { 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(12_000) };
       const snapshotUrl = new URL('portfolio.json', url);
@@ -35,16 +35,13 @@ export async function verifyPublication({ url, expectedAsOf, expectedRunId, time
       if (!pageResponse.ok || !(await pageResponse.text()).includes(snapshot.asOf)) {
         throw new Error('The JSON snapshot and HTML page are out of sync');
       }
-      for (const [name, scan] of Object.entries(snapshot.sync ?? {})) {
-        if (scan.ok === false) throw new Error(`Published snapshot has failed ${name} scan: ${scan.error}`);
-      }
       if (currentPublication) {
         console.log(`Verified public JSON and HTML: ${expectedAsOf}, run ${expectedRunId}`);
-        return expectedAsOf;
+        return snapshot;
       }
 
-      delayedAsOf = new Date(snapshot.asOf).toISOString();
-      lastError = new Error(`Pages still serves ${delayedAsOf}, expected ${expectedAsOf} (run ${expectedRunId})`);
+      delayedSnapshot = snapshot;
+      lastError = new Error(`Pages still serves ${new Date(snapshot.asOf).toISOString()}, expected ${expectedAsOf} (run ${expectedRunId})`);
     } catch (error) {
       lastError = error;
     }
@@ -52,28 +49,33 @@ export async function verifyPublication({ url, expectedAsOf, expectedRunId, time
     const remaining = deadline - Date.now();
     if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, remaining)));
   } while (Date.now() < deadline);
-  if (delayedAsOf) {
+  if (delayedSnapshot) {
     console.warn(`::warning title=GitHub Pages publication delayed::${lastError.message}`);
-    return delayedAsOf;
+    return delayedSnapshot;
   }
   throw new Error(`Public deployment verification failed: ${lastError?.message}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const asOf = await verifyPublication({
+  const snapshot = await verifyPublication({
     url: process.env.PORTFOLIO_URL,
     expectedAsOf: process.env.EXPECTED_AS_OF,
     expectedRunId: process.env.EXPECTED_RUN_ID,
   });
-  if (process.env.GITHUB_OUTPUT) {
-    const freshness = await portfolioFreshness(asOf, () => wasPortfolioOutageReported({
+  const { status, reason } = await portfolioHealth(snapshot, () => {
+    if (!process.env.GITHUB_OUTPUT) return false;
+    return wasPortfolioOutageReported({
       apiUrl: process.env.GITHUB_API_URL,
       repository: process.env.GITHUB_REPOSITORY,
       branch: process.env.GITHUB_REF_NAME,
       runId: process.env.GITHUB_RUN_ID,
       runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT),
       token: process.env.GH_TOKEN,
-    }));
-    await appendFile(process.env.GITHUB_OUTPUT, `freshness=${freshness}\n`);
+    });
+  });
+  if (process.env.GITHUB_OUTPUT) {
+    await appendFile(process.env.GITHUB_OUTPUT, `health=${status}\nreason=${reason}\n`);
+  } else if (status !== 'healthy') {
+    throw new Error(reason);
   }
 }

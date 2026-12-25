@@ -21,12 +21,12 @@ test('verification checks both JSON and HTML and reports stale deployments', asy
   try {
     globalThis.fetch = async (url) => isSnapshot(url)
       ? Response.json({ asOf, publication: { runId: '123' } }) : new Response(`<html>${asOf}</html>`);
-    assert.equal(await verifyPublication(options), asOf);
+    assert.equal((await verifyPublication(options)).asOf, asOf);
     const previousAsOf = '2026-11-09T06:58:28.653Z';
     globalThis.fetch = async (url) => isSnapshot(url)
       ? Response.json({ asOf: previousAsOf, publication: { runId: '122' } })
       : new Response(`<html>${previousAsOf}</html>`);
-    assert.equal(await verifyPublication(options), previousAsOf);
+    assert.equal((await verifyPublication(options)).asOf, previousAsOf);
     globalThis.fetch = async (url) => isSnapshot(url)
       ? Response.json({ asOf: previousAsOf, publication: { runId: '122' } })
       : new Response('unrelated HTML');
@@ -39,7 +39,9 @@ test('verification checks both JSON and HTML and reports stale deployments', asy
     globalThis.fetch = async (url) => isSnapshot(url)
       ? Response.json({ asOf, publication: { runId: '123' }, sync: { purchases: { ok: false, error: 'RPC failed' } } })
       : new Response(asOf);
-    await assert.rejects(verifyPublication(options), /failed purchases scan/);
+    const incomplete = await verifyPublication(options);
+    assert.equal(incomplete.sync.purchases.ok, false);
+    assert.equal(incomplete.sync.purchases.error, 'RPC failed');
   } finally {
     globalThis.fetch = originalFetch;
   }

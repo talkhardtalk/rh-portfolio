@@ -1,8 +1,16 @@
 const STALE_AFTER_MS = 30 * 60 * 1000;
 
-export async function portfolioFreshness(asOf, wasReported, now = Date.now()) {
-  if (now - Date.parse(asOf) <= STALE_AFTER_MS) return 'fresh';
-  return await wasReported() ? 'reported' : 'alert';
+export async function portfolioHealth(snapshot, wasReported, now = Date.now()) {
+  const failedScans = ['purchases', 'sales'].filter((name) => snapshot.sync?.[name]?.ok !== true);
+  for (const name of failedScans) {
+    const detail = String(snapshot.sync?.[name]?.error ?? 'Missing confirmation').replace(/[\r\n]+/g, ' ');
+    console.warn(`Published snapshot has an incomplete ${name} scan: ${detail}`);
+  }
+  const reasons = [];
+  if (failedScans.length) reasons.push(`Incomplete scans: ${failedScans.join(', ')}`);
+  if (now - Date.parse(snapshot.asOf) > STALE_AFTER_MS) reasons.push('Public snapshot is more than 30 minutes old');
+  if (!reasons.length) return { status: 'healthy', reason: '' };
+  return { status: await wasReported() ? 'reported' : 'alert', reason: reasons.join('. ') };
 }
 
 function portfolioObservation(jobs) {
@@ -10,19 +18,21 @@ function portfolioObservation(jobs) {
   if (!deploy || deploy.conclusion === 'cancelled') return;
 
   const steps = deploy.steps ?? [];
-  const fresh = steps.find((step) => step.name === 'Record fresh public portfolio');
+  const fresh = steps.find((step) => step.name === 'Record healthy public portfolio'
+    || step.name === 'Record fresh public portfolio');
   if (fresh?.conclusion === 'success') {
     return { reported: false, at: Date.parse(fresh.completed_at) };
   }
 
-  const stale = steps.find((step) => step.name === 'Report stale public portfolio');
-  if (stale?.conclusion === 'failure' || stale?.conclusion === 'success') {
-    return { reported: true, at: Date.parse(stale.completed_at) };
+  const incident = steps.find((step) => step.name === 'Report portfolio incident'
+    || step.name === 'Report stale public portfolio');
+  if (incident?.conclusion === 'failure' || incident?.conclusion === 'success') {
+    return { reported: true, at: Date.parse(incident.completed_at) };
   }
 
   // Before alert tracking, this step succeeded only on the newly generated snapshot.
   const legacyVerification = steps.find((step) => step.name === 'Verify actual public snapshot and page');
-  if (!fresh && !stale && legacyVerification?.conclusion === 'success') {
+  if (!fresh && !incident && legacyVerification?.conclusion === 'success') {
     return { reported: false, at: Date.parse(legacyVerification.completed_at) };
   }
 }
