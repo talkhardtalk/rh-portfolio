@@ -1,4 +1,5 @@
 const STALE_AFTER_MS = 30 * 60 * 1000;
+const RECOVERY_CHECKS = 3;
 
 export async function portfolioHealth(snapshot, wasReported, now = Date.now()) {
   const failedScans = ['purchases', 'sales'].filter((name) => snapshot.sync?.[name]?.ok !== true);
@@ -54,6 +55,8 @@ export async function wasPortfolioOutageReported({
     previousAttempt = portfolioObservation(jobs);
   }
 
+  // Only completed portfolio checks count. A successful run can also be a suppressed alert.
+  let healthyChecks = 0;
   const pageSize = 10;
   const query = new URLSearchParams({ branch, status: 'completed', per_page: String(pageSize) });
   // The filtered GitHub endpoint exposes at most 1,000 runs.
@@ -63,13 +66,20 @@ export async function wasPortfolioOutageReported({
     // A re-run can complete after a run with a higher run number.
     runs.sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at));
     for (const run of runs) {
-      if (run.conclusion === 'cancelled') continue;
-      if (previousAttempt && Date.parse(run.updated_at) < previousAttempt.at) return previousAttempt.reported;
+      if (run.conclusion === 'cancelled' || String(run.id) === String(runId)) continue;
       const { jobs } = await get(`runs/${run.id}/jobs`);
       const observation = portfolioObservation(jobs);
-      if (observation && (!previousAttempt || observation.at >= previousAttempt.at)) {
-        return observation.reported;
+      if (!observation) continue;
+      // Merge the previous attempt at its actual time, even when re-running an older job.
+      if (previousAttempt && previousAttempt.at >= observation.at) {
+        if (previousAttempt.reported) return true;
+        healthyChecks += 1;
+        previousAttempt = undefined;
+        if (healthyChecks >= RECOVERY_CHECKS) return false;
       }
+      if (observation.reported) return true;
+      healthyChecks += 1;
+      if (healthyChecks >= RECOVERY_CHECKS) return false;
     }
     if (runs.length < pageSize) break;
   }
